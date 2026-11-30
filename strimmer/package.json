@@ -19,6 +19,6 @@
     "ws": "^8.23.0"
   },
   "devDependencies": {
-    "puppeteer-core": "^25.18.1"
+    "puppeteer-core": "^25.19.0"
   }
 }
