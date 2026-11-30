@@ -3,4 +3,4 @@
 # every bump as a PR, rather than CI drifting to a new release, with new rules, on an unrelated push.
 pillow==13.0.0
 ruff==0.17.6
-zizmor==1.32.0
+zizmor==1.33.1
