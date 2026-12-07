@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026.12.7.1 — 2026-12-07
+
+**New: `strimmer/scope`, so a client can scope its own connection.** Kiosk Satellite's native dashboards
+draw their own cards, so there was no dashboard page for Strimmer to read. Their connection was served the
+union of every configured dashboard, and the kiosk's entity picker then offered only entities already on
+one; native-only entities also lost their display precision and area name. A client can now name what its
+connection shows (`{type: 'strimmer/scope', entity_ids: [...]}`, or `{all: true}` for a picker). For that
+connection only, `get_states`, the registries and registry events are cut to those entities, plus
+`always_forward`, the user's rules and client pins, never past `never_forward`. A new scope replaces the
+old one with no reconnect. See "A client scoping its own connection" in the docs.
+
+Nothing changes for browsers or clients that never send it.
+
+**Newer `node:26-alpine` base,** for the Alpine busybox (CVE-2026-140044) and OpenSSL (CVE-2026-107494,
+CVE-2026-124709) fixes the image scan flagged.
+
+Rebuild the app to pick it up.
+
 ## 2026.11.22.1 — 2026-11-22
 
 **Node 26.13.1 base image,** Node's security release of 2026-11-11. Most of its fixes are in HTTP/2 and in
