@@ -3738,6 +3738,7 @@ server.on('upgrade', (req, socket, head) => {
     const device = discovery.lookup(rt.ip);
     wss.handleUpgrade(req, socket, head, (browserWs) => bridge(browserWs, set, dash, {
       ip: rt.ip, via, ua: req.headers['user-agent'], clientPinned: pinned, fwd: forwardHeadersFor(req),
+      dart: /^Dart\//.test(req.headers['user-agent'] || ''),
       resRules: resRulesOf(connRules),
       // Every never list this connection is under, so a page's strimmer/want cannot undo one.
       never: [...NEVER, ...((dash && PER_DASH_RULES.get(dash)?.never) || []), ...(connRules?.never ?? [])],
@@ -3806,7 +3807,13 @@ function bridge(browserWs, baseAllow = ALLOW, dash = null, meta = {}) {
   // Every trim below reads this instead of STRIP, so "paused" means the entity stream, the
   // registries, services, translations, themes and repairs all pass through whole. A partial
   // pause would be the worst of both: still missing what you came to look for, and slow.
-  let trimming = STRIP;
+  //
+  // A Dart client (Kiosk Satellite's native dashboards, plugins and voice) is not trimmed: it names
+  // its own entity_ids, and what else it reads (the entity picker, the registries for an area name)
+  // needs the whole house on purpose. Matched on the user agent BEFORE the IP hint could tie it to
+  // the dashboard the same panel's WebView shows. An unfiltered subscribe_entities from one is still
+  // stamped below, so a client that forgets its ids cannot pull the firehose.
+  let trimming = STRIP && !meta.dart;
   // What openBridges holds for this connection: which set it is on, who is behind it, and where
   // it came from. A live object rather than a snapshot, because the user is not known until the
   // token resolves and a pause arriving later has to be able to find it.
@@ -4168,7 +4175,8 @@ function bridge(browserWs, baseAllow = ALLOW, dash = null, meta = {}) {
     // Deferred to send time rather than done here — see the gate note above for why stamping
     // at this point silently dropped per-user rules.
     let stampAllow = false;
-    if (trimming && m && m.type === 'subscribe_entities' && !m.entity_ids) {
+    // An empty entity_ids is "no filter" to Home Assistant too.
+    if ((trimming || (STRIP && meta.dart)) && m && m.type === 'subscribe_entities' && !m.entity_ids?.length) {
       subEntityIds.add(m.id);              // remember it, to defensively re-filter its events
       stampAllow = true;
     }
@@ -4222,7 +4230,7 @@ function bridge(browserWs, baseAllow = ALLOW, dash = null, meta = {}) {
     const noted = (thunk) => () => { if (trimming && m && typeof m === 'object') noteAsked(dash, m, allow); return thunk(); };
     sendOrQueue(noted(stampAllow
       ? () => {
-        if (!trimming) { subEntityIds.delete(m.id); return s; }   // a pause landed while this was held
+        if (!trimming && !meta.dart) { subEntityIds.delete(m.id); return s; }   // a pause landed while this was held
         // Belt-and-braces to the upgrade gate: an empty entity_ids is NOT "subscribe to
         // nothing", it's "no filter" (HA: `set(msg["entity_ids"]) or None`). Sending one
         // would invert the add-on's entire purpose, so drop the connection instead.

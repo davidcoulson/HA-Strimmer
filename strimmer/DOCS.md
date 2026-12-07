@@ -462,6 +462,11 @@ Strimmer answers it itself (`{strimmer: true, added: n}`) and never forwards it.
   **entity/device/area registries** (`trim_registries`, on by default) and optionally the
   **Lovelace resource list** (`trim_resources`, off by default). Lovelace config,
   translations and the frontend JS bundles always pass through untouched.
+- **Dart clients are not trimmed.** A connection whose User-Agent starts with `Dart/` (Kiosk
+  Satellite's native dashboards, plugins and voice) already subscribes to exactly the entities it
+  names, and its other reads (an entity picker, area names) need the whole house. It is matched
+  before the cookie and the IP hint, so it is not tied to the dashboard the same panel's WebView
+  shows. A `subscribe_entities` from one without `entity_ids` still gets the allowlist.
 - Cards referencing entities outside the allowlist will show "unavailable". The allowlist
   is computed generously (all views + template-referenced ids), but if something's
   missing add it via `always_forward`.
