@@ -456,6 +456,16 @@ hass.connection.sendMessage({ type: 'strimmer/want', entity_ids: ['*_sextant_*',
 
 Strimmer answers it itself (`{strimmer: true, added: n}`) and never forwards it. The ids are entity ids or globs with `*` (at most two; regexes are not accepted, since any signed-in user can send this). They are added for **that user's** connections only, for a day from the last ask, and never past `never_forward` or the user's own never lists. When the ask adds anything, Strimmer drops the connection once so the page reconnects with the wider set, the same way a voice satellite naming itself does. Asks are kept in memory, so a page should send it on every connection; a repeat that adds nothing changes nothing. While any ask is held, every connection waits for its user lookup, as with a pause.
 
+### A client scoping its own connection
+
+A client that draws its own dashboards, such as Kiosk Satellite's native dashboards, has no dashboard page for Strimmer to read, so its connection would get the union of every configured dashboard. It can name what it shows instead:
+
+```js
+{ id: 5, type: 'strimmer/scope', entity_ids: ['light.kitchen', 'sensor.soil'] }   // or { all: true }
+```
+
+Strimmer answers it itself (`{strimmer: true, scoped: n}`, or `scoped: 'all'`) and never forwards it. It applies to **that connection only** and **replaces** the previous scope, so a client sends it again whenever what it shows changes. `get_states`, the registries and registry events on that connection are then trimmed to those entities, plus `always_forward` and the user's own rules, never past `never_forward`. `all: true` stops trimming on the connection, for an entity picker; a later scope with `entity_ids` starts it again. No reconnect is needed when the client subscribes with its own `entity_ids`; a connection with a `subscribe_entities` Strimmer filled in is dropped once so it reconnects. Only after `auth_ok`, at most 5,000 ids and 120 scopes a minute per connection.
+
 ## Notes & limits
 
 - Trimming affects the **entity** stream (`get_states` / `subscribe_entities`), the
