@@ -3738,6 +3738,8 @@ server.on('upgrade', (req, socket, head) => {
     const device = discovery.lookup(rt.ip);
     wss.handleUpgrade(req, socket, head, (browserWs) => bridge(browserWs, set, dash, {
       ip: rt.ip, via, ua: req.headers['user-agent'], clientPinned: pinned, fwd: forwardHeadersFor(req),
+      // What client rules and a self-identified satellite added, which a strimmer/scope keeps.
+      pins: set === dashSet ? [] : [...set].filter((id) => !dashSet.has(id)),
       resRules: resRulesOf(connRules),
       // Every never list this connection is under, so a page's strimmer/want cannot undo one.
       never: [...NEVER, ...((dash && PER_DASH_RULES.get(dash)?.never) || []), ...(connRules?.never ?? [])],
@@ -3825,10 +3827,12 @@ function bridge(browserWs, baseAllow = ALLOW, dash = null, meta = {}) {
   const wantNever = () => meta.never ?? NEVER;
   let learnedKick = false;   // only ever drop a connection once for a newly-learned identity
   // strimmer/scope: the user's rules, kept so a scope set after they resolved still gets them;
-  // whether a pause or a scope turned trimming off; and the per-minute count of scopes.
+  // whether a pause or a scope turned trimming off, and whether a subscription that trimming
+  // would have filtered opened meanwhile; and the per-minute count of scopes.
   let personal = null;
   let paused = false;
   let scopedOff = false;
+  let openedUntrimmed = false;
   let scopeWindow = 0, scopeCount = 0;
   // Resource rules for THIS connection: the client-matched ones from the upgrade, joined by the
   // user-matched ones once identity resolves. Consulted when its lovelace/resources reply is
@@ -4027,22 +4031,26 @@ function bridge(browserWs, baseAllow = ALLOW, dash = null, meta = {}) {
           || !ids.every((id) => typeof id === 'string' && id.length <= 255 && ENTITY_ID_RE.test(id)))) {
         return reply({ success: false, error: { code: 'invalid_format', message: 'entity_ids: up to 5000 entity ids, or all: true' } });
       }
+      // A subscribe_entities Strimmer filled in, or one opened untrimmed, cannot be narrowed in
+      // place. Refused rather than reconnected: a client that scopes after subscribing would do
+      // the same again on every reconnect.
+      if (!all && (subEntityIds.size || (scopedOff && openedUntrimmed))) {
+        return reply({ success: false, error: { code: 'resubscribe_required', message: 'scope before subscribing without entity_ids' } });
+      }
       if (all) {
         scopedOff = true;
         trimming = false;
       } else {
         if (scopedOff) { scopedOff = false; trimming = STRIP && !paused; }
-        allow = applyUserRules(new Set(ids), {
+        allow = applyUserRules(new Set([...ids, ...(meta.pins ?? [])]), {
           entities: personal?.entities ?? [],
-          always: [...ALWAYS, ...(personal?.always ?? [])],
+          always: [...ALWAYS, ...(personal?.always ?? []), ...(wantsFor(personal?.user) ?? [])],
           never: [...wantNever(), ...(personal?.never ?? [])],
         });
       }
       allowSigReset();
       stats.connIdentity(connId, { allowSize: allow.size, paused: !trimming });
       reply({ success: true, result: { strimmer: true, scoped: all ? 'all' : allow.size } });
-      // A stamped subscribe_entities carries the old set and cannot be amended: reconnect once.
-      if (subEntityIds.size && !learnedKick) { learnedKick = true; setTimeout(() => { try { browserWs.close(); } catch {} }, 250); }
       return;
     }
     if ((userRulesCouldApply(dash) || anyPauseActive(PAUSES) || wantsHeld()) && m && m.type === 'auth' && m.access_token && gateQueue === null && !userChecked) {
@@ -4081,7 +4089,7 @@ function bridge(browserWs, baseAllow = ALLOW, dash = null, meta = {}) {
         }
         if (extra) userNever = extra.never;
         const want = wantsFor(user);
-        personal = { entities: extra?.entities ?? [], always: [...(extra?.always ?? []), ...(want ?? [])], never: userNever };
+        personal = { user, entities: extra?.entities ?? [], always: extra?.always ?? [], never: userNever };
         if (want) {
           allow = applyUserRules(allow, { always: want, never: [...wantNever(), ...userNever] });
           allowSigReset();
@@ -4121,6 +4129,7 @@ function bridge(browserWs, baseAllow = ALLOW, dash = null, meta = {}) {
           if (!user) return;
           bridgeInfo.user = user.id ?? user.name ?? null;
           bridgeInfo.isAdmin = Boolean(user.is_admin);
+          personal ??= { user, entities: [], always: [], never: [] };
           stats.connIdentity(connId, { user: user.name ?? user.id });
         })
         .catch(() => {});
@@ -4131,6 +4140,10 @@ function bridge(browserWs, baseAllow = ALLOW, dash = null, meta = {}) {
       pendingTypes.set(m.id, m.type);
     }
     if (trimming && m && m.type === 'get_states') getStatesIds.add(m.id);
+    if (scopedOff && m && ((m.type === 'subscribe_entities' && !m.entity_ids) || (m.type === 'subscribe_events'
+        && (!m.event_type || m.event_type === 'state_changed' || m.event_type === 'entity_registry_updated')))) {
+      openedUntrimmed = true;
+    }
     // A request the shared cache may be able to answer. The lookup itself is deferred to the
     // thunk below — see cachedOrForward — so it runs at FLUSH time, after any user rule has
     // settled the allowlist. Only what to look up is decided here.

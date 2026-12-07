@@ -103,12 +103,23 @@ describe('strimmer/scope', () => {
     c.close();
   });
 
-  it('reconnects a connection whose stamped subscribe_entities carries the old set', async () => {
+  it('refuses to narrow a subscription it cannot amend, rather than reconnecting', async () => {
     const c = haClient(url(), 'kiosk-token');
     await c.authed;
-    const closed = new Promise((r) => c.ws.once('close', () => r(true)));
+    let closed = false;
+    c.ws.once('close', () => { closed = true; });
     c.send({ type: 'subscribe_entities' });
-    await c.rpc({ type: 'strimmer/scope', entity_ids: ['light.bedroom'] });
-    assert.equal(await Promise.race([closed, new Promise((x) => setTimeout(() => x(false), 3000))]), true);
+    const r = await c.rpc({ type: 'strimmer/scope', entity_ids: ['light.bedroom'] });
+    assert.deepEqual([r.success, r.error.code], [false, 'resubscribe_required']);
+
+    const d = haClient(url(), 'kiosk-token');
+    await d.authed;
+    await d.rpc({ type: 'strimmer/scope', all: true });
+    d.send({ type: 'subscribe_events', event_type: 'state_changed' });
+    const r2 = await d.rpc({ type: 'strimmer/scope', entity_ids: ['light.bedroom'] });
+    assert.deepEqual([r2.success, r2.error.code], [false, 'resubscribe_required']);
+    await new Promise((x) => setTimeout(x, 600));
+    assert.equal(closed, false);
+    c.close(); d.close();
   });
 });
