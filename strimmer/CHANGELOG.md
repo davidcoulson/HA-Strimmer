@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026.12.7.1 — 2026-12-07
+
+**Kiosk Satellite's native dashboards work behind Strimmer.** Their connection is a Dart client with no
+dashboard page, so it was trimmed to the union of the configured dashboards, or, on a panel whose WebView
+shows one, to that dashboard. The kiosk's entity picker and Start from template then offered only entities
+already on one, and more info lost area names. A connection whose User-Agent starts with `Dart/` is now
+passed through untrimmed: it already subscribes to exactly the entities it names. One that subscribes
+without `entity_ids`, or with an empty list, still gets the allowlist, and so now does a browser that
+sends an empty list.
+
+**Newer `node:26-alpine` base,** for the Alpine busybox (CVE-2026-140044) and OpenSSL (CVE-2026-107494,
+CVE-2026-124709) fixes the image scan flagged.
+
+Rebuild the app to pick it up.
+
 ## 2026.11.22.1 — 2026-11-22
 
 **Node 26.13.1 base image,** Node's security release of 2026-11-11. Most of its fixes are in HTTP/2 and in

@@ -91,7 +91,7 @@ const inAddon = !!process.env.SUPERVISOR_TOKEN;
 // Bump together with config.yaml `version`. Logged at boot so the add-on log shows exactly
 // which code is running — the only reliable way to tell a Rebuild actually picked up changes
 // (a local add-on bakes in whatever files are in the host's /addons folder, not GitHub).
-const VERSION = '2026.11.22.1';
+const VERSION = '2026.12.7.1';
 
 const toList = (v) => (Array.isArray(v) ? v : String(v ?? '').split(/[\n,]/))
   .map((s) => String(s).trim()).filter(Boolean);
@@ -3738,8 +3738,7 @@ server.on('upgrade', (req, socket, head) => {
     const device = discovery.lookup(rt.ip);
     wss.handleUpgrade(req, socket, head, (browserWs) => bridge(browserWs, set, dash, {
       ip: rt.ip, via, ua: req.headers['user-agent'], clientPinned: pinned, fwd: forwardHeadersFor(req),
-      // What client rules and a self-identified satellite added, which a strimmer/scope keeps.
-      pins: set === dashSet ? [] : [...set].filter((id) => !dashSet.has(id)),
+      dart: /^Dart\//.test(req.headers['user-agent'] || ''),
       resRules: resRulesOf(connRules),
       // Every never list this connection is under, so a page's strimmer/want cannot undo one.
       never: [...NEVER, ...((dash && PER_DASH_RULES.get(dash)?.never) || []), ...(connRules?.never ?? [])],
@@ -3808,7 +3807,13 @@ function bridge(browserWs, baseAllow = ALLOW, dash = null, meta = {}) {
   // Every trim below reads this instead of STRIP, so "paused" means the entity stream, the
   // registries, services, translations, themes and repairs all pass through whole. A partial
   // pause would be the worst of both: still missing what you came to look for, and slow.
-  let trimming = STRIP;
+  //
+  // A Dart client (Kiosk Satellite's native dashboards, plugins and voice) is not trimmed: it names
+  // its own entity_ids, and what else it reads (the entity picker, the registries for an area name)
+  // needs the whole house on purpose. Matched on the user agent BEFORE the IP hint could tie it to
+  // the dashboard the same panel's WebView shows. An unfiltered subscribe_entities from one is still
+  // stamped below, so a client that forgets its ids cannot pull the firehose.
+  let trimming = STRIP && !meta.dart;
   // What openBridges holds for this connection: which set it is on, who is behind it, and where
   // it came from. A live object rather than a snapshot, because the user is not known until the
   // token resolves and a pause arriving later has to be able to find it.
@@ -3826,14 +3831,6 @@ function bridge(browserWs, baseAllow = ALLOW, dash = null, meta = {}) {
   let wantCount = 0;
   const wantNever = () => meta.never ?? NEVER;
   let learnedKick = false;   // only ever drop a connection once for a newly-learned identity
-  // strimmer/scope: the user's rules, kept so a scope set after they resolved still gets them;
-  // whether a pause or a scope turned trimming off, and whether a subscription that trimming
-  // would have filtered opened meanwhile; and the per-minute count of scopes.
-  let personal = null;
-  let paused = false;
-  let scopedOff = false;
-  let openedUntrimmed = false;
-  let scopeWindow = 0, scopeCount = 0;
   // Resource rules for THIS connection: the client-matched ones from the upgrade, joined by the
   // user-matched ones once identity resolves. Consulted when its lovelace/resources reply is
   // trimmed, which the frontend asks for after auth — so both halves are known by then.
@@ -4014,45 +4011,6 @@ function bridge(browserWs, baseAllow = ALLOW, dash = null, meta = {}) {
       }).catch(() => reply({ success: false, error: { code: 'unknown_error', message: 'user lookup failed' } }));
       return;
     }
-    // A client scoping its own connection: the kiosk's native dashboards, which no dashboard page
-    // describes, name the entities they show. Unlike strimmer/want it is this connection only, it
-    // REPLACES the set (it follows the screen), and it needs no reconnect when the client names its
-    // own subscribe_entities ids, because what it trims (get_states, registries, their events) is
-    // read per reply. Applied on receipt, not queued, so the trims marked on later messages see it.
-    if (m && m.type === 'strimmer/scope' && m.id != null) {
-      const reply = (o) => { try { browserWs.send(JSON.stringify({ id: m.id, type: 'result', ...o })); bpCheck(); } catch {} };
-      if (!haAuthed) return reply({ success: false, error: { code: 'unauthorized', message: 'not authenticated' } });
-      const now = Date.now();
-      if (now - scopeWindow > 60000) { scopeWindow = now; scopeCount = 0; }
-      if (++scopeCount > 120) return dropClient('sent more than 120 strimmer/scope in a minute');
-      const ids = m.entity_ids;
-      const all = m.all === true;
-      if (!all && (!Array.isArray(ids) || ids.length > 5000
-          || !ids.every((id) => typeof id === 'string' && id.length <= 255 && ENTITY_ID_RE.test(id)))) {
-        return reply({ success: false, error: { code: 'invalid_format', message: 'entity_ids: up to 5000 entity ids, or all: true' } });
-      }
-      // A subscribe_entities Strimmer filled in, or one opened untrimmed, cannot be narrowed in
-      // place. Refused rather than reconnected: a client that scopes after subscribing would do
-      // the same again on every reconnect.
-      if (!all && (subEntityIds.size || (scopedOff && openedUntrimmed))) {
-        return reply({ success: false, error: { code: 'resubscribe_required', message: 'scope before subscribing without entity_ids' } });
-      }
-      if (all) {
-        scopedOff = true;
-        trimming = false;
-      } else {
-        if (scopedOff) { scopedOff = false; trimming = STRIP && !paused; }
-        allow = applyUserRules(new Set([...ids, ...(meta.pins ?? [])]), {
-          entities: personal?.entities ?? [],
-          always: [...ALWAYS, ...(personal?.always ?? []), ...(wantsFor(personal?.user) ?? [])],
-          never: [...wantNever(), ...(personal?.never ?? [])],
-        });
-      }
-      allowSigReset();
-      stats.connIdentity(connId, { allowSize: allow.size, paused: !trimming });
-      reply({ success: true, result: { strimmer: true, scoped: all ? 'all' : allow.size } });
-      return;
-    }
     if ((userRulesCouldApply(dash) || anyPauseActive(PAUSES) || wantsHeld()) && m && m.type === 'auth' && m.access_token && gateQueue === null && !userChecked) {
       userChecked = true;
       toHA(s);
@@ -4089,7 +4047,6 @@ function bridge(browserWs, baseAllow = ALLOW, dash = null, meta = {}) {
         }
         if (extra) userNever = extra.never;
         const want = wantsFor(user);
-        personal = { user, entities: extra?.entities ?? [], always: extra?.always ?? [], never: userNever };
         if (want) {
           allow = applyUserRules(allow, { always: want, never: [...wantNever(), ...userNever] });
           allowSigReset();
@@ -4104,7 +4061,6 @@ function bridge(browserWs, baseAllow = ALLOW, dash = null, meta = {}) {
           const until = pausedForUser(PAUSES, user);
           if (until) {
             trimming = false;
-            paused = true;
             log(`trim PAUSED for ${user.name ?? user.id} on this connection `
               + `(${meta.ip ?? '?'}${dash ? `, ${dash}` : ''}) — serving everything until `
               + `${new Date(until).toISOString()}`);
@@ -4129,7 +4085,6 @@ function bridge(browserWs, baseAllow = ALLOW, dash = null, meta = {}) {
           if (!user) return;
           bridgeInfo.user = user.id ?? user.name ?? null;
           bridgeInfo.isAdmin = Boolean(user.is_admin);
-          personal ??= { user, entities: [], always: [], never: [] };
           stats.connIdentity(connId, { user: user.name ?? user.id });
         })
         .catch(() => {});
@@ -4140,10 +4095,6 @@ function bridge(browserWs, baseAllow = ALLOW, dash = null, meta = {}) {
       pendingTypes.set(m.id, m.type);
     }
     if (trimming && m && m.type === 'get_states') getStatesIds.add(m.id);
-    if (scopedOff && m && ((m.type === 'subscribe_entities' && !m.entity_ids) || (m.type === 'subscribe_events'
-        && (!m.event_type || m.event_type === 'state_changed' || m.event_type === 'entity_registry_updated')))) {
-      openedUntrimmed = true;
-    }
     // A request the shared cache may be able to answer. The lookup itself is deferred to the
     // thunk below — see cachedOrForward — so it runs at FLUSH time, after any user rule has
     // settled the allowlist. Only what to look up is decided here.
@@ -4224,7 +4175,8 @@ function bridge(browserWs, baseAllow = ALLOW, dash = null, meta = {}) {
     // Deferred to send time rather than done here — see the gate note above for why stamping
     // at this point silently dropped per-user rules.
     let stampAllow = false;
-    if (trimming && m && m.type === 'subscribe_entities' && !m.entity_ids) {
+    // An empty entity_ids is "no filter" to Home Assistant too.
+    if ((trimming || (STRIP && meta.dart)) && m && m.type === 'subscribe_entities' && !m.entity_ids?.length) {
       subEntityIds.add(m.id);              // remember it, to defensively re-filter its events
       stampAllow = true;
     }
@@ -4278,7 +4230,7 @@ function bridge(browserWs, baseAllow = ALLOW, dash = null, meta = {}) {
     const noted = (thunk) => () => { if (trimming && m && typeof m === 'object') noteAsked(dash, m, allow); return thunk(); };
     sendOrQueue(noted(stampAllow
       ? () => {
-        if (!trimming) { subEntityIds.delete(m.id); return s; }   // a pause landed while this was held
+        if (!trimming && !meta.dart) { subEntityIds.delete(m.id); return s; }   // a pause landed while this was held
         // Belt-and-braces to the upgrade gate: an empty entity_ids is NOT "subscribe to
         // nothing", it's "no filter" (HA: `set(msg["entity_ids"]) or None`). Sending one
         // would invert the add-on's entire purpose, so drop the connection instead.
